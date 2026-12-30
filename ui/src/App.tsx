@@ -345,6 +345,23 @@ export function App() {
             )}
           </div>
           <div className="topbar-actions">
+            <span className="status-pill" aria-live="polite">
+              <span
+                className={`status-dot ${
+                  conn === 'loading' ? 'loading' : conn === 'error' || conn === 'disconnected' ? 'error' : ''
+                }`}
+                aria-hidden="true"
+              />
+              <span>
+                {IS_DEMO_MODE
+                  ? 'Demo replay'
+                  : conn === 'connected'
+                  ? 'Live · 1s SSE'
+                  : conn === 'loading'
+                  ? 'Connecting…'
+                  : 'Offline'}
+              </span>
+            </span>
             <button
               type="button"
               className="icon-pill-btn"
@@ -394,6 +411,8 @@ export function App() {
               busy={busy}
               onReplay={handleReplay}
               onRunRepair={() => handleRunRepair('SAFE_RANGE', 120)}
+              onOpenAbout={() => setTab('about')}
+              onOpenRepair={() => setTab('repair')}
             />
           )}
           {state && tab === 'repair' && (

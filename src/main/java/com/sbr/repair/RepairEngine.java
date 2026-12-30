@@ -296,10 +296,7 @@ public final class RepairEngine implements AutoCloseable {
                 float isErr = batch.statusCode[idx] >= 400 ? 1.0f : 0.0f;
 
                 double score;
-                if (enableFlagInvariant && !enableBuckets) {
-                    // FlagInvariantTreeState constructor below scores all trees & writes batch.scores/flags directly.
-                    score = 0.0;
-                } else if (enableBuckets) {
+                if (enableBuckets) {
                     BatchScorer.resetDirectionalMargins(rM, rMl, rMr, rZMin, rZAbs, rZSigMax);
                     score = scorer.scoreRowDirectional(z0, z1, z2, isErr, rM, rMl, rMr, rZMin, rZAbs, rZSigMax, true);
                     bucketGlobalRows[r] = idx;

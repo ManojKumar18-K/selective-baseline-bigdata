@@ -1,5 +1,5 @@
 import { useMemo, useRef, useState } from 'react';
-import { ArrowUpRight } from 'lucide-react';
+import { ArrowUpRight, BookOpen, Gauge, Play, RotateCcw, ShieldAlert, Sparkles, Zap } from 'lucide-react';
 import type { AppState } from './types';
 
 export interface LatencyPoint {
@@ -17,6 +17,8 @@ interface Props {
   busy: boolean;
   onReplay: () => Promise<void>;
   onRunRepair: () => Promise<void>;
+  onOpenAbout: () => void;
+  onOpenRepair: () => void;
 }
 
 const FILTER_OPTIONS: { id: WindowFilter; label: string; ms: number | null }[] = [
@@ -31,7 +33,7 @@ function formatTimeLabel(ts: number): string {
   return d.toLocaleTimeString([], { hour12: false, hour: '2-digit', minute: '2-digit', second: '2-digit' });
 }
 
-export function LiveView({ state, samples, busy, onReplay, onRunRepair }: Props) {
+export function LiveView({ state, samples, busy, onReplay, onRunRepair, onOpenAbout, onOpenRepair }: Props) {
   const [windowFilter, setWindowFilter] = useState<WindowFilter>('all');
   const flaggedRef = useRef<HTMLElement | null>(null);
 
@@ -90,14 +92,75 @@ export function LiveView({ state, samples, busy, onReplay, onRunRepair }: Props)
 
   return (
     <>
-      {/* Section 1: Heading + Three Tinted Action Cards */}
+      {/* Section 1: Welcoming Hero + 4-Step Pipeline + Three Gradient Metric Cards */}
       <section className="section-stack" aria-label="Primary metrics">
-        <h1 className="page-heading">Stream Overview</h1>
+        <div className="hero-card">
+          <div className="hero-top">
+            <div>
+              <div className="hero-eyebrow">
+                <Sparkles size={13} strokeWidth={2} aria-hidden="true" />
+                <span>Real-time anomaly detection · Phases 1–6</span>
+              </div>
+              <h1 className="hero-title">Selective Baseline Repair</h1>
+              <p className="hero-desc">
+                Watches live server telemetry, flags weird spikes against each service&apos;s rolling baseline,
+                and fixes poisoned baselines when late confirmations arrive — skipping provably unchanged batches.
+              </p>
+            </div>
+            <div className="hero-actions">
+              <button
+                type="button"
+                className="hero-btn-primary"
+                disabled={busy || m.streamCursor >= m.streamTotal}
+                onClick={onReplay}
+              >
+                <Play size={15} strokeWidth={2} aria-hidden="true" />
+                <span>{busy ? 'Ingesting…' : 'Replay +8 batches'}</span>
+              </button>
+              <button type="button" className="hero-btn-ghost" disabled={busy} onClick={onRunRepair}>
+                <RotateCcw size={15} strokeWidth={2} aria-hidden="true" />
+                <span>Run repair</span>
+              </button>
+              <button type="button" className="hero-btn-ghost" onClick={onOpenAbout}>
+                <BookOpen size={15} strokeWidth={2} aria-hidden="true" />
+                <span>How it works</span>
+              </button>
+            </div>
+          </div>
+
+          <div className="pipeline-strip" aria-label="How telemetry flows through SBR">
+            <div className="pipe-step">
+              <span className="pipe-step-num">Step 01</span>
+              <span className="pipe-step-title">Telemetry In</span>
+              <span className="pipe-step-sub">256-row micro-batches via mmap ring buffer</span>
+            </div>
+            <div className="pipe-step">
+              <span className="pipe-step-num">Step 02</span>
+              <span className="pipe-step-title">Baseline Z-Scores</span>
+              <span className="pipe-step-sub">Compared to each service&apos;s normal mean &amp; std</span>
+            </div>
+            <div className="pipe-step">
+              <span className="pipe-step-num">Step 03</span>
+              <span className="pipe-step-title">100 Quiz Trees</span>
+              <span className="pipe-step-sub">Frozen Isolation Forest flags score &lt; 0</span>
+            </div>
+            <div className="pipe-step">
+              <span className="pipe-step-num">Step 04</span>
+              <span className="pipe-step-title">Safe-Range Repair</span>
+              <span className="pipe-step-sub">Skips safe slices &amp; writes SHA-256 receipts</span>
+            </div>
+          </div>
+        </div>
 
         <div className="tinted-grid">
           <article className="tinted-card lavender">
             <div>
-              <h2 className="tinted-title">Events per second</h2>
+              <div className="card-head-row">
+                <h2 className="tinted-title">Events per second</h2>
+                <span className="card-icon-badge" aria-hidden="true">
+                  <Zap size={18} strokeWidth={2} />
+                </span>
+              </div>
               <div className="tinted-value num">{Math.round(m.eventsPerSec).toLocaleString()}</div>
               <p className="tinted-desc num">
                 {m.eventsScored.toLocaleString()} scored · {m.streamCursor.toLocaleString()} / {m.streamTotal.toLocaleString()} replayed
@@ -117,27 +180,32 @@ export function LiveView({ state, samples, busy, onReplay, onRunRepair }: Props)
 
           <article className="tinted-card mist">
             <div>
-              <h2 className="tinted-title">p99 join latency</h2>
+              <div className="card-head-row">
+                <h2 className="tinted-title">p99 join latency</h2>
+                <span className="card-icon-badge" aria-hidden="true">
+                  <Gauge size={18} strokeWidth={2} />
+                </span>
+              </div>
               <div className="tinted-value num">{m.p99BatchLatencyMs.toFixed(2)} ms</div>
               <p className="tinted-desc num">
                 Avg {m.avgBatchLatencyMs.toFixed(2)} ms per {m.batchSize}-event batch
               </p>
             </div>
             <div className="tinted-footer">
-              <button
-                type="button"
-                className="pill-btn"
-                disabled={busy}
-                onClick={onRunRepair}
-              >
-                {busy ? 'Running…' : 'Run repair'}
+              <button type="button" className="pill-btn" onClick={onOpenRepair}>
+                Open repair tape
               </button>
             </div>
           </article>
 
           <article className="tinted-card lime">
             <div>
-              <h2 className="tinted-title">Flagged anomalies</h2>
+              <div className="card-head-row">
+                <h2 className="tinted-title">Flagged anomalies</h2>
+                <span className="card-icon-badge" aria-hidden="true">
+                  <ShieldAlert size={18} strokeWidth={2} />
+                </span>
+              </div>
               <div className="tinted-value num">{m.totalFlagged.toLocaleString()}</div>
               <p className="tinted-desc num">
                 {m.totalRepairs} {m.totalRepairs === 1 ? 'repair' : 'repairs'} applied · {m.totalFlips} {m.totalFlips === 1 ? 'decision flip' : 'decision flips'}
@@ -256,6 +324,12 @@ export function LiveView({ state, samples, busy, onReplay, onRunRepair }: Props)
                     role="img"
                     aria-label="Live batch latency line chart"
                   >
+                    <defs>
+                      <linearGradient id="latencyAreaGrad" x1="0" y1="0" x2="0" y2="1">
+                        <stop offset="0%" stopColor="var(--chart-blue)" stopOpacity="0.28" />
+                        <stop offset="100%" stopColor="var(--chart-blue)" stopOpacity="0.02" />
+                      </linearGradient>
+                    </defs>
                     {yTicks.map((tv) => {
                       const y = yFor(tv);
                       return (
@@ -282,7 +356,7 @@ export function LiveView({ state, samples, busy, onReplay, onRunRepair }: Props)
                     })}
 
                     {areaPath && (
-                      <path d={areaPath} fill="var(--chart-blue-soft)" />
+                      <path d={areaPath} fill="url(#latencyAreaGrad)" />
                     )}
 
                     {filteredSamples.length > 1 && (
