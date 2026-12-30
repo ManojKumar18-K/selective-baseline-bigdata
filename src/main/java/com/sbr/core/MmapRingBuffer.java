@@ -56,6 +56,8 @@ public final class MmapRingBuffer implements AutoCloseable {
     private final int mask;
     private final Arena arena;
     private final MemorySegment segment;
+    private final MemorySegment prodSeqSeg;
+    private final MemorySegment consSeqSeg;
     private final boolean deleteOnClose;
 
     private long cachedProducerSeq = 0L;
@@ -67,6 +69,8 @@ public final class MmapRingBuffer implements AutoCloseable {
         this.mask = capacity - 1;
         this.arena = arena;
         this.segment = segment;
+        this.prodSeqSeg = segment.asSlice(OFF_PRODUCER_SEQ, Long.BYTES);
+        this.consSeqSeg = segment.asSlice(OFF_CONSUMER_SEQ, Long.BYTES);
         this.deleteOnClose = deleteOnClose;
     }
 
@@ -90,8 +94,8 @@ public final class MmapRingBuffer implements AutoCloseable {
             seg.set(ValueLayout.JAVA_INT, OFF_VERSION, VERSION);
             seg.set(ValueLayout.JAVA_INT, OFF_SLOT_SIZE, SLOT_SIZE);
             seg.set(ValueLayout.JAVA_INT, OFF_CAPACITY, capacity);
-            LONG_VH.setRelease(seg, OFF_PRODUCER_SEQ, 0L);
-            LONG_VH.setRelease(seg, OFF_CONSUMER_SEQ, 0L);
+            LONG_VH.setRelease(seg.asSlice(OFF_PRODUCER_SEQ, Long.BYTES), 0L);
+            LONG_VH.setRelease(seg.asSlice(OFF_CONSUMER_SEQ, Long.BYTES), 0L);
             return new MmapRingBuffer(filePath, capacity, arena, seg, deleteOnClose);
         } catch (IOException | RuntimeException e) {
             arena.close();
@@ -108,7 +112,7 @@ public final class MmapRingBuffer implements AutoCloseable {
                               int statusCode,
                               byte isAnomaly) {
         long pSeq = cachedProducerSeq;
-        long cSeq = (long) LONG_VH.getAcquire(segment, OFF_CONSUMER_SEQ);
+        long cSeq = (long) LONG_VH.getAcquire(consSeqSeg);
         if (pSeq - cSeq >= capacity) {
             return false;
         }
@@ -124,13 +128,13 @@ public final class MmapRingBuffer implements AutoCloseable {
 
         long next = pSeq + 1L;
         cachedProducerSeq = next;
-        LONG_VH.setRelease(segment, OFF_PRODUCER_SEQ, next);
+        LONG_VH.setRelease(prodSeqSeg, next);
         return true;
     }
 
     public boolean tryPoll(EventView out) {
         long cSeq = cachedConsumerSeq;
-        long pSeq = (long) LONG_VH.getAcquire(segment, OFF_PRODUCER_SEQ);
+        long pSeq = (long) LONG_VH.getAcquire(prodSeqSeg);
         if (cSeq >= pSeq) {
             return false;
         }
@@ -146,7 +150,7 @@ public final class MmapRingBuffer implements AutoCloseable {
 
         long next = cSeq + 1L;
         cachedConsumerSeq = next;
-        LONG_VH.setRelease(segment, OFF_CONSUMER_SEQ, next);
+        LONG_VH.setRelease(consSeqSeg, next);
         return true;
     }
 
@@ -159,11 +163,11 @@ public final class MmapRingBuffer implements AutoCloseable {
     }
 
     public long producerSequence() {
-        return (long) LONG_VH.getAcquire(segment, OFF_PRODUCER_SEQ);
+        return (long) LONG_VH.getAcquire(prodSeqSeg);
     }
 
     public long consumerSequence() {
-        return (long) LONG_VH.getAcquire(segment, OFF_CONSUMER_SEQ);
+        return (long) LONG_VH.getAcquire(consSeqSeg);
     }
 
     public long size() {

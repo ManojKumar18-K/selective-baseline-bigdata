@@ -3,6 +3,7 @@ package com.sbr.bench;
 import com.sbr.core.BaselineSnapshot;
 import com.sbr.core.ParquetArrowLoader;
 import com.sbr.engine.JoinStrategy;
+import com.sbr.engine.OffHeapBroadcastSimdJoin;
 import com.sbr.engine.OffHeapScalarJoin;
 import com.sbr.engine.OffHeapSimdJoin;
 import org.openjdk.jmh.annotations.Benchmark;

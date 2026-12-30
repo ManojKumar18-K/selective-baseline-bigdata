@@ -14,13 +14,13 @@
 
     <properties>
         <project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
-        <maven.compiler.release>25</maven.compiler.release>
+        <maven.compiler.release>21</maven.compiler.release>
 
         <!-- Verified against repo1.maven.org on 2026-12-26 -->
         <arrow.version>20.0.0</arrow.version>
         <parquet.version>1.18.2</parquet.version>
         <hadoop.version>3.5.0</hadoop.version>
-        <onnxruntime.version>1.32.0</onnxruntime.version>
+        <onnxruntime.version>1.17.3</onnxruntime.version>
         <jackson.version>2.23.1</jackson.version>
         <slf4j.version>2.0.20</slf4j.version>
         <jmh.version>1.37</jmh.version>
@@ -124,6 +124,7 @@
                 <configuration>
                     <release>${maven.compiler.release}</release>
                     <compilerArgs>
+                        <arg>--enable-preview</arg>
                         <arg>--add-modules</arg>
                         <arg>jdk.incubator.vector</arg>
                     </compilerArgs>
@@ -142,7 +143,7 @@
                 <artifactId>maven-surefire-plugin</artifactId>
                 <version>${maven-surefire-plugin.version}</version>
                 <configuration>
-                    <argLine>--add-modules jdk.incubator.vector --enable-native-access=ALL-UNNAMED --add-opens=java.base/java.nio=ALL-UNNAMED</argLine>
+                    <argLine>--enable-preview --add-modules jdk.incubator.vector --enable-native-access=ALL-UNNAMED --add-opens=java.base/java.nio=ALL-UNNAMED</argLine>
                 </configuration>
             </plugin>
         </plugins>
