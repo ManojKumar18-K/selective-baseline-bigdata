@@ -293,6 +293,57 @@ export function BenchmarksView({ demoBenchmarks, demoCsv }: Props = {}) {
           </div>
         </section>
       )}
+
+      <section className="panel" aria-label="Multi-level extension verification">
+        <div className="panel-header">
+          <span className="panel-title">Phases 1–5 Extension Verification (Python Stress Test, 0 Mismatches)</span>
+          <span className="num" style={{ fontSize: 11, color: 'var(--text-muted)' }}>
+            40 dense keys · 8,192 events · 2% spike removal
+          </span>
+        </div>
+        <div className="table-wrap">
+          <table className="data-table">
+            <thead>
+              <tr>
+                <th className="right">Batch</th>
+                <th className="right">Trees</th>
+                <th className="right">Original row skip</th>
+                <th className="right">P1 Directional</th>
+                <th className="right">P2 Bucketed</th>
+                <th className="right">P3 Flag pair skip</th>
+                <th className="right">P3 Tree work skip</th>
+                <th className="right">Mismatches</th>
+              </tr>
+            </thead>
+            <tbody>
+              {[
+                { b: 256, t: 25, o: '0.03%', p1: '0.30%', p2: '9.00%', p3p: '33.87%', p3t: '74.79%' },
+                { b: 256, t: 100, o: '0.00%', p1: '0.02%', p2: '0.63%', p3p: '32.87%', p3t: '77.93%' },
+                { b: 256, t: 200, o: '0.00%', p1: '0.02%', p2: '0.22%', p3p: '30.93%', p3t: '76.85%' },
+                { b: 1024, t: 100, o: '0.00%', p1: '0.00%', p2: '0.22%', p3p: '0.00%', p3t: '24.45%' },
+                { b: 4096, t: 100, o: '0.00%', p1: '0.00%', p2: '0.13%', p3p: '0.00%', p3t: '4.17%' },
+              ].map((row) => (
+                <tr key={`${row.b}-${row.t}`}>
+                  <td className="right num">{row.b}</td>
+                  <td className="right num">{row.t}</td>
+                  <td className="right num">{row.o}</td>
+                  <td className="right num">{row.p1}</td>
+                  <td className="right num">{row.p2}</td>
+                  <td className="right num">{row.p3p}</td>
+                  <td className="right num" style={{ fontWeight: 600, color: 'var(--accent)' }}>
+                    {row.p3t}
+                  </td>
+                  <td className="right num">0</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+        <div style={{ padding: '12px 16px', fontSize: 13, color: 'var(--text-muted)', borderTop: '1px solid var(--border)', display: 'grid', gap: 4 }}>
+          <div><strong>Phase 4 (Interval Reverse Chan):</strong> After adding &amp; removing a 1e9 spike (true σ = 1.759), certified interval widened to [0.0, 60.52] and triggered <code>needsRebuild()</code>.</div>
+          <div><strong>Phase 5 (Fiat-Shamir Spot-Check):</strong> On 1,909 skipped entries with 10% forged, sampling 1% yields <strong>87.99%</strong> catch odds; sampling 5% yields <strong>100.0%</strong>.</div>
+        </div>
+      </section>
     </>
   );
 }

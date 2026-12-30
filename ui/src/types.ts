@@ -4,7 +4,13 @@ export type CellStatus =
   | 'RESCORED'
   | 'DECISION_FLIPPED';
 
-export type RepairStrategy = 'SAFE_RANGE' | 'MATCHING_KEYS' | 'FULL_REPLAY';
+export type RepairStrategy =
+  | 'SAFE_RANGE'
+  | 'DIRECTIONAL_SAFE_RANGE'
+  | 'BUCKETED_SAFE_RANGE'
+  | 'FLAG_INVARIANT_PARTIAL'
+  | 'MATCHING_KEYS'
+  | 'FULL_REPLAY';
 
 export interface EngineMetrics {
   eventsScored: number;
@@ -81,7 +87,13 @@ export interface RepairSummary {
   timestampMs: number;
 }
 
-export type VerifyStatus = 'PASS' | 'AUDITED' | 'FAIL' | 'NOT_CHECKABLE' | 'RECOVERY_NEEDED';
+export type VerifyStatus =
+  | 'PASS'
+  | 'SPOT_AUDITED'
+  | 'AUDITED'
+  | 'FAIL'
+  | 'NOT_CHECKABLE'
+  | 'RECOVERY_NEEDED';
 
 export interface BatchVerifyResult {
   batchId: number;
@@ -94,12 +106,15 @@ export interface BatchVerifyResult {
 
 export interface VerificationResponse {
   status: VerifyStatus;
-  mode: 'standard' | 'audit';
+  mode: 'standard' | 'audit' | 'spot';
   chainValid: boolean;
   tailAnchorValid: boolean;
   modelHashesValid: boolean;
   certificatesChecked: number;
   entriesChecked: number;
+  spotSampledEntries?: number;
+  spotPoolEntries?: number;
+  spotDetectionProb10PctForgery?: number;
   notCheckableCount: number;
   latestCertificateHash: string | null;
   latestSequence: number;

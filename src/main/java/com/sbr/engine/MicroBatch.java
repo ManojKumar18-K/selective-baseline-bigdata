@@ -23,11 +23,19 @@ public final class MicroBatch implements AutoCloseable {
         public final int rowStart;
         public final int rowCount;
         public final double[] m = {Double.POSITIVE_INFINITY, Double.POSITIVE_INFINITY, Double.POSITIVE_INFINITY};
+        public final double[] mLeft = {Double.POSITIVE_INFINITY, Double.POSITIVE_INFINITY, Double.POSITIVE_INFINITY};
+        public final double[] mRight = {Double.POSITIVE_INFINITY, Double.POSITIVE_INFINITY, Double.POSITIVE_INFINITY};
+        public final double[] zMin = {Double.POSITIVE_INFINITY, Double.POSITIVE_INFINITY, Double.POSITIVE_INFINITY};
         public final double[] zMax = new double[3];
+        public final double[] zSignedMax = {Double.NEGATIVE_INFINITY, Double.NEGATIVE_INFINITY, Double.NEGATIVE_INFINITY};
         public final double[] meanUsed = new double[3];
         public final double[] stdUsed = new double[3];
         public long versionUsed;
         public CellStatus lastStatus = CellStatus.NOT_TOUCHED;
+        // Optional Phase 2 margin-bucketed sub-slice index (null unless bucketed margins enabled)
+        public com.sbr.repair.MarginBucketIndex bucketIndex;
+        // Optional Phase 3 per-tree flag-invariant state (null unless flag-invariant mode enabled)
+        public com.sbr.repair.FlagInvariantTreeState flagInvariantState;
 
         // Diagnostics for the Repair Tape detail view (last safe-range check)
         public double[] lastMeanNew = new double[3];

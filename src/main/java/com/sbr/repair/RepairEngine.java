@@ -156,6 +156,8 @@ public final class RepairEngine implements AutoCloseable {
     private final BatchScorer scorer;
     private final int maxRetainedBatches;
     private final boolean recordMargins;
+    private final boolean enableBuckets;
+    private final boolean enableFlagInvariant;
 
     private final Deque<MicroBatch> retained = new ArrayDeque<>();
     private final Map<Long, ConfirmationEvent> admittedByEventIndex = new HashMap<>();
@@ -217,11 +219,32 @@ public final class RepairEngine implements AutoCloseable {
                         BatchScorer scorer,
                         int maxRetainedBatches,
                         boolean recordMargins) {
+        this(dictionary, versionManager, scorer, maxRetainedBatches, recordMargins, false);
+    }
+
+    public RepairEngine(KeyDictionary dictionary,
+                        BaselineVersionManager versionManager,
+                        BatchScorer scorer,
+                        int maxRetainedBatches,
+                        boolean recordMargins,
+                        boolean enableBuckets) {
+        this(dictionary, versionManager, scorer, maxRetainedBatches, recordMargins, enableBuckets, false);
+    }
+
+    public RepairEngine(KeyDictionary dictionary,
+                        BaselineVersionManager versionManager,
+                        BatchScorer scorer,
+                        int maxRetainedBatches,
+                        boolean recordMargins,
+                        boolean enableBuckets,
+                        boolean enableFlagInvariant) {
         this.dictionary = dictionary;
         this.versionManager = versionManager;
         this.scorer = scorer;
         this.maxRetainedBatches = maxRetainedBatches;
         this.recordMargins = recordMargins;
+        this.enableBuckets = enableBuckets && recordMargins;
+        this.enableFlagInvariant = enableFlagInvariant && recordMargins;
     }
 
     public synchronized MicroBatch ingestAndScore(long batchId,
@@ -241,7 +264,11 @@ public final class RepairEngine implements AutoCloseable {
 
         Map<Integer, BaselineSnapshot.DeltaAccumulator> admitDeltas = new HashMap<>();
         double[] mTmp = new double[3];
+        double[] mlTmp = new double[3];
+        double[] mrTmp = new double[3];
+        double[] zMinTmp = new double[3];
         double[] zTmp = new double[3];
+        double[] zSigMaxTmp = new double[3];
 
         for (MicroBatch.KeyMarginState ks : batch.keyStates) {
             int k = ks.keyId;
@@ -249,7 +276,18 @@ public final class RepairEngine implements AutoCloseable {
             double sd0 = snap.std(k, 0), sd1 = snap.std(k, 1), sd2 = snap.std(k, 2);
             double inv0 = snap.invStd(k, 0), inv1 = snap.invStd(k, 1), inv2 = snap.invStd(k, 2);
 
-            BatchScorer.resetMargins(mTmp, zTmp);
+            BatchScorer.resetDirectionalMargins(mTmp, mlTmp, mrTmp, zMinTmp, zTmp, zSigMaxTmp);
+            int[] bucketGlobalRows = enableBuckets ? new int[ks.rowCount] : null;
+            double[][] rowMLeft = enableBuckets ? new double[ks.rowCount][3] : null;
+            double[][] rowMRight = enableBuckets ? new double[ks.rowCount][3] : null;
+            double[][] rowZ = enableBuckets ? new double[ks.rowCount][3] : null;
+            double[] rMl = enableBuckets ? new double[3] : null;
+            double[] rMr = enableBuckets ? new double[3] : null;
+            double[] rM = enableBuckets ? new double[3] : null;
+            double[] rZMin = enableBuckets ? new double[3] : null;
+            double[] rZAbs = enableBuckets ? new double[3] : null;
+            double[] rZSigMax = enableBuckets ? new double[3] : null;
+
             for (int r = 0; r < ks.rowCount; r++) {
                 int idx = batch.keyRowIndices[ks.rowStart + r];
                 float z0 = sd0 > 0.0 ? (float) ((batch.cpu[idx] - mu0) * inv0) : 0.0f;
@@ -257,7 +295,30 @@ public final class RepairEngine implements AutoCloseable {
                 float z2 = sd2 > 0.0 ? (float) ((batch.latency[idx] - mu2) * inv2) : 0.0f;
                 float isErr = batch.statusCode[idx] >= 400 ? 1.0f : 0.0f;
 
-                double score = scorer.scoreRow(z0, z1, z2, isErr, mTmp, zTmp, recordMargins);
+                double score;
+                if (enableFlagInvariant && !enableBuckets) {
+                    // FlagInvariantTreeState constructor below scores all trees & writes batch.scores/flags directly.
+                    score = 0.0;
+                } else if (enableBuckets) {
+                    BatchScorer.resetDirectionalMargins(rM, rMl, rMr, rZMin, rZAbs, rZSigMax);
+                    score = scorer.scoreRowDirectional(z0, z1, z2, isErr, rM, rMl, rMr, rZMin, rZAbs, rZSigMax, true);
+                    bucketGlobalRows[r] = idx;
+                    rowMLeft[r][0] = rMl[0]; rowMLeft[r][1] = rMl[1]; rowMLeft[r][2] = rMl[2];
+                    rowMRight[r][0] = rMr[0]; rowMRight[r][1] = rMr[1]; rowMRight[r][2] = rMr[2];
+                    rowZ[r][0] = z0; rowZ[r][1] = z1; rowZ[r][2] = z2;
+                    for (int f = 0; f < 3; f++) {
+                        if (rM[f] < mTmp[f]) mTmp[f] = rM[f];
+                        if (rMl[f] < mlTmp[f]) mlTmp[f] = rMl[f];
+                        if (rMr[f] < mrTmp[f]) mrTmp[f] = rMr[f];
+                        if (rZMin[f] < zMinTmp[f]) zMinTmp[f] = rZMin[f];
+                        if (rZAbs[f] > zTmp[f]) zTmp[f] = rZAbs[f];
+                        if (rZSigMax[f] > zSigMaxTmp[f]) zSigMaxTmp[f] = rZSigMax[f];
+                    }
+                } else {
+                    score = recordMargins
+                            ? scorer.scoreRowDirectional(z0, z1, z2, isErr, mTmp, mlTmp, mrTmp, zMinTmp, zTmp, zSigMaxTmp, true)
+                            : scorer.scoreRow(z0, z1, z2, isErr, null, null, false);
+                }
                 boolean flagged = score < 0.0;
                 batch.scores[idx] = score;
                 batch.flags[idx] = flagged;
@@ -280,10 +341,27 @@ public final class RepairEngine implements AutoCloseable {
             }
 
             System.arraycopy(mTmp, 0, ks.m, 0, 3);
+            System.arraycopy(mlTmp, 0, ks.mLeft, 0, 3);
+            System.arraycopy(mrTmp, 0, ks.mRight, 0, 3);
+            System.arraycopy(zMinTmp, 0, ks.zMin, 0, 3);
             System.arraycopy(zTmp, 0, ks.zMax, 0, 3);
+            System.arraycopy(zSigMaxTmp, 0, ks.zSignedMax, 0, 3);
             ks.meanUsed[0] = mu0; ks.meanUsed[1] = mu1; ks.meanUsed[2] = mu2;
             ks.stdUsed[0] = sd0; ks.stdUsed[1] = sd1; ks.stdUsed[2] = sd2;
             ks.versionUsed = snap.versionId();
+            if (enableBuckets) {
+                ks.bucketIndex = MarginBucketIndex.buildFromRows(
+                        bucketGlobalRows, rowMLeft, rowMRight, rowZ, mu0, mu1, mu2, sd0, sd1, sd2, snap.versionId());
+            }
+            if (enableFlagInvariant) {
+                int[] sliceRows = new int[ks.rowCount];
+                System.arraycopy(batch.keyRowIndices, ks.rowStart, sliceRows, 0, ks.rowCount);
+                ks.flagInvariantState = new FlagInvariantTreeState(
+                        scorer.treeModel(), sliceRows,
+                        batch.cpu, batch.mem, batch.latency, batch.statusCode,
+                        mu0, mu1, mu2, sd0, sd1, sd2,
+                        batch.scores, batch.flags);
+            }
         }
 
         if (!admitDeltas.isEmpty()) {
@@ -329,7 +407,10 @@ public final class RepairEngine implements AutoCloseable {
 
         long oldBaselineVersion;
         BaselineSnapshot nextSnap;
-        boolean recordCert = certificateStore != null && !removals.isEmpty();
+        boolean certSupported = strategy == SafeRangeTest.Strategy.FULL_REPLAY
+                || strategy == SafeRangeTest.Strategy.MATCHING_KEYS
+                || strategy == SafeRangeTest.Strategy.SAFE_RANGE;
+        boolean recordCert = certificateStore != null && certSupported && !removals.isEmpty();
         long scoreHashAccNanos = 0L;
         if (removals.isEmpty()) {
             nextSnap = versionManager.currentRetained();
@@ -385,7 +466,11 @@ public final class RepairEngine implements AutoCloseable {
             int decisionFlips = 0;
 
             double[] mTmp = new double[3];
+            double[] mlTmp = new double[3];
+            double[] mrTmp = new double[3];
+            double[] zMinTmp = new double[3];
             double[] zTmp = new double[3];
+            double[] zSigMaxTmp = new double[3];
 
             for (MicroBatch batch : retained) {
                 batchesChecked++;
@@ -411,8 +496,106 @@ public final class RepairEngine implements AutoCloseable {
                     double sd1 = nextSnap.std(ks.keyId, 1);
                     double sd2 = nextSnap.std(ks.keyId, 2);
 
-                    boolean skip = (strategy == SafeRangeTest.Strategy.SAFE_RANGE)
-                            && SafeRangeTest.evaluate(ks, mu0, mu1, mu2, sd0, sd1, sd2);
+                    // Phase 2: Margin-bucketed sub-slice repair (rescore ONLY unsafe buckets; keep skipped bucket anchors intact!)
+                    if (strategy == SafeRangeTest.Strategy.BUCKETED_SAFE_RANGE && ks.bucketIndex != null) {
+                        double inv0 = nextSnap.invStd(ks.keyId, 0);
+                        double inv1 = nextSnap.invStd(ks.keyId, 1);
+                        double inv2 = nextSnap.invStd(ks.keyId, 2);
+                        int bucketRescoredRows = 0;
+                        int bucketSkippedRows = 0;
+                        int keyFlips = 0;
+                        for (MarginBucketIndex.Bucket bk : ks.bucketIndex.buckets) {
+                            if (bk.size() == 0) {
+                                continue;
+                            }
+                            if (bk.isSafeFor(mu0, mu1, mu2, sd0, sd1, sd2)) {
+                                bucketSkippedRows += bk.size();
+                                continue; // Keep bucket's old (mLeft, mRight, zMin, zSignedMax, meanUsed, stdUsed) anchor!
+                            }
+                            bucketRescoredRows += bk.size();
+                            double[] bM = new double[3];
+                            double[] bMl = new double[3];
+                            double[] bMr = new double[3];
+                            double[] bZMin = new double[3];
+                            double[] bZAbs = new double[3];
+                            double[] bZSigMax = new double[3];
+                            BatchScorer.resetDirectionalMargins(bM, bMl, bMr, bZMin, bZAbs, bZSigMax);
+                            for (int idx : bk.rowIndices) {
+                                float z0 = sd0 > 0.0 ? (float) ((batch.cpu[idx] - mu0) * inv0) : 0.0f;
+                                float z1 = sd1 > 0.0 ? (float) ((batch.mem[idx] - mu1) * inv1) : 0.0f;
+                                float z2 = sd2 > 0.0 ? (float) ((batch.latency[idx] - mu2) * inv2) : 0.0f;
+                                float isErr = batch.statusCode[idx] >= 400 ? 1.0f : 0.0f;
+                                double newScore = scorer.scoreRowDirectional(
+                                        z0, z1, z2, isErr, bM, bMl, bMr, bZMin, bZAbs, bZSigMax, true);
+                                boolean newFlag = newScore < 0.0;
+                                if (newFlag != batch.flags[idx]) {
+                                    keyFlips++;
+                                    batchFlipsNow++;
+                                    decisionFlips++;
+                                }
+                                batch.scores[idx] = newScore;
+                                batch.flags[idx] = newFlag;
+                            }
+                            System.arraycopy(bMl, 0, bk.mLeft, 0, 3);
+                            System.arraycopy(bMr, 0, bk.mRight, 0, 3);
+                            System.arraycopy(bZMin, 0, bk.zMin, 0, 3);
+                            System.arraycopy(bZSigMax, 0, bk.zSignedMax, 0, 3);
+                            bk.meanUsed[0] = mu0; bk.meanUsed[1] = mu1; bk.meanUsed[2] = mu2;
+                            bk.stdUsed[0] = sd0; bk.stdUsed[1] = sd1; bk.stdUsed[2] = sd2;
+                            bk.versionUsed = nextSnap.versionId();
+                        }
+                        rowsSkippedMatching += bucketSkippedRows;
+                        rowsRescored += bucketRescoredRows;
+                        if (bucketRescoredRows == 0) {
+                            pairsSkipped++;
+                            ks.lastStatus = MicroBatch.CellStatus.PROVEN_UNCHANGED;
+                            ks.lastFlips = 0;
+                        } else {
+                            pairsRescored++;
+                            rescoredAny = true;
+                            ks.lastFlips = keyFlips;
+                            ks.lastStatus = keyFlips > 0
+                                    ? MicroBatch.CellStatus.DECISION_FLIPPED
+                                    : MicroBatch.CellStatus.RESCORED;
+                        }
+                        continue;
+                    }
+
+                    // Phase 3: Flag-invariant partial tree rescoring (rescore ONLY suspect trees!)
+                    if (strategy == SafeRangeTest.Strategy.FLAG_INVARIANT_PARTIAL && ks.flagInvariantState != null) {
+                        FlagInvariantTreeState.RepairStats fs = ks.flagInvariantState.repairFlags(
+                                batch.cpu, batch.mem, batch.latency, batch.statusCode,
+                                mu0, mu1, mu2, sd0, sd1, sd2,
+                                batch.scores, batch.flags);
+                        batchFlipsNow += fs.rowsFlagFlipped;
+                        decisionFlips += fs.rowsFlagFlipped;
+                        if (fs.treesRescored == 0) {
+                            pairsSkipped++;
+                            rowsSkippedMatching += ks.rowCount;
+                            ks.lastStatus = fs.rowsFlagFlipped > 0
+                                    ? MicroBatch.CellStatus.DECISION_FLIPPED
+                                    : MicroBatch.CellStatus.PROVEN_UNCHANGED;
+                        } else {
+                            pairsRescored++;
+                            rescoredAny = true;
+                            // Track fractional row work proportional to trees actually rescored
+                            int equivRows = (int) Math.ceil((double) ks.rowCount * fs.treesRescored / fs.totalTrees);
+                            rowsRescored += equivRows;
+                            rowsSkippedMatching += Math.max(0, ks.rowCount - equivRows);
+                            ks.lastStatus = fs.rowsFlagFlipped > 0
+                                    ? MicroBatch.CellStatus.DECISION_FLIPPED
+                                    : MicroBatch.CellStatus.RESCORED;
+                        }
+                        ks.lastFlips = fs.rowsFlagFlipped;
+                        continue;
+                    }
+
+                    boolean skip = (strategy == SafeRangeTest.Strategy.SAFE_RANGE
+                            && SafeRangeTest.evaluate(ks, mu0, mu1, mu2, sd0, sd1, sd2))
+                            || ((strategy == SafeRangeTest.Strategy.DIRECTIONAL_SAFE_RANGE
+                            || strategy == SafeRangeTest.Strategy.BUCKETED_SAFE_RANGE
+                            || strategy == SafeRangeTest.Strategy.FLAG_INVARIANT_PARTIAL)
+                            && SafeRangeTest.evaluateDirectional(ks, mu0, mu1, mu2, sd0, sd1, sd2));
 
                     // Capture primitive pre-rescore fields with zero object/string allocations
                     double pm0 = 0, pm1 = 0, pm2 = 0;
@@ -453,7 +636,7 @@ public final class RepairEngine implements AutoCloseable {
                     double inv1 = nextSnap.invStd(ks.keyId, 1);
                     double inv2 = nextSnap.invStd(ks.keyId, 2);
 
-                    BatchScorer.resetMargins(mTmp, zTmp);
+                    BatchScorer.resetDirectionalMargins(mTmp, mlTmp, mrTmp, zMinTmp, zTmp, zSigMaxTmp);
                     int keyFlips = 0;
                     for (int r = 0; r < ks.rowCount; r++) {
                         int idx = batch.keyRowIndices[ks.rowStart + r];
@@ -462,7 +645,9 @@ public final class RepairEngine implements AutoCloseable {
                         float z2 = sd2 > 0.0 ? (float) ((batch.latency[idx] - mu2) * inv2) : 0.0f;
                         float isErr = batch.statusCode[idx] >= 400 ? 1.0f : 0.0f;
 
-                        double newScore = scorer.scoreRow(z0, z1, z2, isErr, mTmp, zTmp, recordMargins);
+                        double newScore = recordMargins
+                                ? scorer.scoreRowDirectional(z0, z1, z2, isErr, mTmp, mlTmp, mrTmp, zMinTmp, zTmp, zSigMaxTmp, true)
+                                : scorer.scoreRow(z0, z1, z2, isErr, null, null, false);
                         boolean newFlag = newScore < 0.0;
                         if (newFlag != batch.flags[idx]) {
                             keyFlips++;
@@ -475,7 +660,11 @@ public final class RepairEngine implements AutoCloseable {
 
                     if (recordMargins) {
                         System.arraycopy(mTmp, 0, ks.m, 0, 3);
+                        System.arraycopy(mlTmp, 0, ks.mLeft, 0, 3);
+                        System.arraycopy(mrTmp, 0, ks.mRight, 0, 3);
+                        System.arraycopy(zMinTmp, 0, ks.zMin, 0, 3);
                         System.arraycopy(zTmp, 0, ks.zMax, 0, 3);
+                        System.arraycopy(zSigMaxTmp, 0, ks.zSignedMax, 0, 3);
                     }
                     ks.meanUsed[0] = mu0; ks.meanUsed[1] = mu1; ks.meanUsed[2] = mu2;
                     ks.stdUsed[0] = sd0; ks.stdUsed[1] = sd1; ks.stdUsed[2] = sd2;

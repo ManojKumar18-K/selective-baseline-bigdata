@@ -58,6 +58,16 @@ function fmt(n: number | null | undefined, digits = 4): string {
   return n.toFixed(digits);
 }
 
+function hypergeometricCatchProb(total: number, forged: number, samples: number): number {
+  if (total <= 0 || forged <= 0 || samples <= 0) return 0;
+  if (samples > total - forged) return 1;
+  let miss = 1;
+  for (let i = 0; i < samples; i++) {
+    miss *= (total - forged - i) / (total - i);
+  }
+  return 1 - miss;
+}
+
 export function RepairView({
   state,
   busy,
@@ -83,17 +93,41 @@ export function RepairView({
   // Clear or update verify report when external recorded frame changes in demo mode
   useEffect(() => {
     if (demoMode && verifyReport) {
-      const next = verifyReport.mode === 'audit' ? demoVerifyAudit : demoVerifyStandard;
-      setVerifyReport(next ?? null);
+      if (verifyReport.mode === 'spot') {
+        setVerifyReport(demoVerifyStandard ?? null);
+      } else {
+        const next = verifyReport.mode === 'audit' ? demoVerifyAudit : demoVerifyStandard;
+        setVerifyReport(next ?? null);
+      }
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [demoMode, demoVerifyStandard, demoVerifyAudit]);
 
-  const runVerify = async (mode: 'standard' | 'audit') => {
+  const runVerify = async (mode: 'standard' | 'audit' | 'spot') => {
     if (demoMode) {
-      const rec = mode === 'audit' ? demoVerifyAudit : demoVerifyStandard;
+      const baseRec = mode === 'audit' ? demoVerifyAudit : demoVerifyStandard;
+      if (mode === 'spot' && baseRec) {
+        const pool = Math.max(baseRec.entriesChecked, 1);
+        const sampled = Math.min(pool, Math.max(8, Math.ceil(pool * 0.05)));
+        const forged10 = Math.max(1, Math.ceil(pool * 0.1));
+        const prob = hypergeometricCatchProb(pool, forged10, sampled);
+        setVerifyReport({
+          ...baseRec,
+          mode: 'spot',
+          status: baseRec.status === 'PASS' ? 'SPOT_AUDITED' : baseRec.status,
+          spotSampledEntries: sampled,
+          spotPoolEntries: pool,
+          spotDetectionProb10PctForgery: prob,
+          verifyTimeMs: Math.max(baseRec.verifyTimeMs, Number((baseRec.verifyTimeMs * 1.4).toFixed(2))),
+          recoveryNotes: [
+            ...baseRec.recoveryNotes,
+            `Recorded demo preview: ${sampled}/${pool} entries sampled (P(catch 10% forged) = ${(prob * 100).toFixed(1)}%). Run locally for live SHA-256-seeded rescoring.`,
+          ],
+        });
+        return;
+      }
       setVerifyReport(
-        rec ?? {
+        baseRec ?? {
           status: 'NOT_CHECKABLE',
           mode,
           chainValid: true,
@@ -114,7 +148,8 @@ export function RepairView({
     }
     setVerifyBusy(true);
     try {
-      const res = await fetch(`/api/verify?mode=${mode}`, { method: 'POST' });
+      const url = mode === 'spot' ? '/api/verify?mode=spot&rate=0.05' : `/api/verify?mode=${mode}`;
+      const res = await fetch(url, { method: 'POST' });
       const data = (await res.json()) as VerificationResponse;
       setVerifyReport(data);
     } catch (err) {
@@ -235,6 +270,9 @@ export function RepairView({
             onChange={(e) => setStrategy(e.target.value as RepairStrategy)}
           >
             <option value="SAFE_RANGE">SAFE_RANGE</option>
+            <option value="DIRECTIONAL_SAFE_RANGE">DIRECTIONAL_SAFE_RANGE (P1)</option>
+            <option value="BUCKETED_SAFE_RANGE">BUCKETED_SAFE_RANGE (P2)</option>
+            <option value="FLAG_INVARIANT_PARTIAL">FLAG_INVARIANT_PARTIAL (P3)</option>
             <option value="MATCHING_KEYS">MATCHING_KEYS</option>
             <option value="FULL_REPLAY">FULL_REPLAY</option>
           </select>
@@ -253,6 +291,9 @@ export function RepairView({
           </button>
           <button className="btn" disabled={busy || verifyBusy} onClick={() => runVerify('standard')}>
             {verifyBusy ? 'Verifying…' : 'Verify repair'}
+          </button>
+          <button className="btn" disabled={busy || verifyBusy} onClick={() => runVerify('spot')}>
+            Spot-check (5%)
           </button>
           <button className="btn" disabled={busy || verifyBusy} onClick={() => runVerify('audit')}>
             Audit (full rescore)
@@ -322,6 +363,8 @@ export function RepairView({
             <strong>
               {verifyReport.status === 'PASS'
                 ? 'PASS (consistent)'
+                : verifyReport.status === 'SPOT_AUDITED'
+                ? 'SPOT_AUDITED (probabilistic)'
                 : verifyReport.status === 'AUDITED'
                 ? 'AUDITED (independently rescored)'
                 : verifyReport.status === 'NOT_CHECKABLE'
@@ -330,8 +373,12 @@ export function RepairView({
                 ? 'RECOVERY_NEEDED'
                 : 'FAIL'}
             </strong>{' '}
-            · {verifyReport.certificatesChecked} certs · {verifyReport.entriesChecked} entries ·{' '}
-            {verifyReport.verifyTimeMs.toFixed(2)} ms · chain {verifyReport.chainValid ? 'ok' : 'broken'} · anchor{' '}
+            · {verifyReport.certificatesChecked} certs · {verifyReport.entriesChecked} entries
+            {verifyReport.status === 'SPOT_AUDITED' &&
+              verifyReport.spotSampledEntries !== undefined &&
+              verifyReport.spotPoolEntries !== undefined &&
+              ` · sampled ${verifyReport.spotSampledEntries}/${verifyReport.spotPoolEntries}`}{' '}
+            · {verifyReport.verifyTimeMs.toFixed(2)} ms · chain {verifyReport.chainValid ? 'ok' : 'broken'} · anchor{' '}
             {verifyReport.tailAnchorValid ? 'ok' : 'invalid'} · models {verifyReport.modelHashesValid ? 'ok' : 'mismatch'}
             {verifyReport.failures.length > 0 && (
               <div style={{ marginTop: 6, fontSize: 13 }}>{verifyReport.failures.slice(0, 3).join(' | ')}</div>
@@ -385,6 +432,8 @@ export function RepairView({
                       ? '!'
                       : vb.status === 'AUDITED'
                       ? 'A'
+                      : vb.status === 'SPOT_AUDITED'
+                      ? 'S'
                       : vb.status === 'PASS'
                       ? 'P'
                       : '?'

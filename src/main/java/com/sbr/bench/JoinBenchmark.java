@@ -51,10 +51,17 @@ public class JoinBenchmark {
     private int[] statusCode;
     private FloatBuffer outFeatures;
 
+    private int[] sortedKeyIds;
+    private double[] sortedCpu;
+    private double[] sortedMem;
+    private double[] sortedLatency;
+    private int[] sortedStatusCode;
+
     private JoinStrategy hashMapJoin;
     private JoinStrategy primitiveArrayJoin;
     private JoinStrategy offHeapScalarJoin;
     private JoinStrategy offHeapSimdJoin;
+    private JoinStrategy offHeapBroadcastSimdJoin;
 
     @Setup(Level.Trial)
     public void setup() throws Exception {
@@ -79,10 +86,28 @@ public class JoinBenchmark {
                 .order(ByteOrder.nativeOrder())
                 .asFloatBuffer();
 
+        Integer[] order = new Integer[batchSize];
+        for (int i = 0; i < batchSize; i++) order[i] = i;
+        java.util.Arrays.sort(order, (a, b) -> Integer.compare(keyIds[a], keyIds[b]));
+        sortedKeyIds = new int[batchSize];
+        sortedCpu = new double[batchSize];
+        sortedMem = new double[batchSize];
+        sortedLatency = new double[batchSize];
+        sortedStatusCode = new int[batchSize];
+        for (int i = 0; i < batchSize; i++) {
+            int src = order[i];
+            sortedKeyIds[i] = keyIds[src];
+            sortedCpu[i] = cpu[src];
+            sortedMem[i] = mem[src];
+            sortedLatency[i] = latency[src];
+            sortedStatusCode[i] = statusCode[src];
+        }
+
         hashMapJoin = new JoinStrategy.HashMapJoin(snapshot, hist.dictionary);
         primitiveArrayJoin = new JoinStrategy.PrimitiveArrayJoin(snapshot);
         offHeapScalarJoin = new OffHeapScalarJoin(snapshot);
         offHeapSimdJoin = new OffHeapSimdJoin(snapshot);
+        offHeapBroadcastSimdJoin = new OffHeapBroadcastSimdJoin(snapshot);
     }
 
     @TearDown(Level.Trial)
@@ -117,6 +142,13 @@ public class JoinBenchmark {
     public FloatBuffer offHeapSimd() {
         outFeatures.clear();
         offHeapSimdJoin.buildFeatures(keyIds, cpu, mem, latency, statusCode, batchSize, outFeatures);
+        return outFeatures;
+    }
+
+    @Benchmark
+    public FloatBuffer offHeapBroadcastSimd() {
+        outFeatures.clear();
+        offHeapBroadcastSimdJoin.buildFeatures(sortedKeyIds, sortedCpu, sortedMem, sortedLatency, sortedStatusCode, batchSize, outFeatures);
         return outFeatures;
     }
 }

@@ -467,10 +467,27 @@ public final class SbrServerMain implements AutoCloseable {
         }
         String query = ex.getRequestURI().getQuery();
         boolean audit = query != null && query.contains("mode=audit");
+        boolean spot = query != null && query.contains("mode=spot");
+        double spotRate = 0.05;
+        if (spot && query != null) {
+            for (String part : query.split("&")) {
+                if (part.startsWith("rate=")) {
+                    try {
+                        spotRate = Math.max(0.01, Math.min(1.0, Double.parseDouble(part.substring(5))));
+                    } catch (NumberFormatException ignored) {
+                    }
+                }
+            }
+        }
         CertificateVerifier.VerificationReport report;
         synchronized (engineLock) {
-            report = CertificateVerifier.verifyStore(
-                    certStore, treesPath, onnxPath, engine.retainedBatchViews(), audit);
+            if (spot) {
+                report = CertificateVerifier.verifyStoreSpotCheck(
+                        certStore, treesPath, onnxPath, engine.retainedBatchViews(), spotRate, 8);
+            } else {
+                report = CertificateVerifier.verifyStore(
+                        certStore, treesPath, onnxPath, engine.retainedBatchViews(), audit);
+            }
         }
         List<Map<String, Object>> perBatchList = new ArrayList<>();
         for (CertificateVerifier.BatchVerificationResult br : report.perBatch.values()) {
@@ -491,6 +508,9 @@ public final class SbrServerMain implements AutoCloseable {
         resp.put("modelHashesValid", report.modelHashesValid);
         resp.put("certificatesChecked", report.certificatesChecked);
         resp.put("entriesChecked", report.entriesChecked);
+        resp.put("spotSampledEntries", report.spotSampledEntries);
+        resp.put("spotPoolEntries", report.spotPoolEntries);
+        resp.put("spotDetectionProb10PctForgery", report.spotDetectionProb10PctForgery);
         resp.put("notCheckableCount", report.notCheckableCount);
         resp.put("latestCertificateHash", report.latestCertificateHash);
         resp.put("latestSequence", report.latestSequence);

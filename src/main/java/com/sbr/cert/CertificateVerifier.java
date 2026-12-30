@@ -28,6 +28,7 @@ public final class CertificateVerifier {
 
     public enum OverallStatus {
         PASS,
+        SPOT_AUDITED,
         AUDITED,
         NOT_CHECKABLE,
         RECOVERY_NEEDED,
@@ -109,6 +110,9 @@ public final class CertificateVerifier {
         public final boolean modelHashesValid;
         public final int certificatesChecked;
         public final int entriesChecked;
+        public final int spotSampledEntries;
+        public final int spotPoolEntries;
+        public final double spotDetectionProb10PctForgery;
         public final int notCheckableCount;
         public final String latestCertificateHash;
         public final long latestSequence;
@@ -131,6 +135,29 @@ public final class CertificateVerifier {
                                   List<String> failures,
                                   List<String> recoveryNotes,
                                   Map<Long, BatchVerificationResult> perBatch) {
+            this(status, mode, chainValid, tailAnchorValid, modelHashesValid,
+                    certificatesChecked, entriesChecked, 0, 0, 0.0, notCheckableCount,
+                    latestCertificateHash, latestSequence, verifyTimeNanos,
+                    failures, recoveryNotes, perBatch);
+        }
+
+        public VerificationReport(OverallStatus status,
+                                  String mode,
+                                  boolean chainValid,
+                                  boolean tailAnchorValid,
+                                  boolean modelHashesValid,
+                                  int certificatesChecked,
+                                  int entriesChecked,
+                                  int spotSampledEntries,
+                                  int spotPoolEntries,
+                                  double spotDetectionProb10PctForgery,
+                                  int notCheckableCount,
+                                  String latestCertificateHash,
+                                  long latestSequence,
+                                  long verifyTimeNanos,
+                                  List<String> failures,
+                                  List<String> recoveryNotes,
+                                  Map<Long, BatchVerificationResult> perBatch) {
             this.status = status;
             this.mode = mode;
             this.chainValid = chainValid;
@@ -138,6 +165,9 @@ public final class CertificateVerifier {
             this.modelHashesValid = modelHashesValid;
             this.certificatesChecked = certificatesChecked;
             this.entriesChecked = entriesChecked;
+            this.spotSampledEntries = spotSampledEntries;
+            this.spotPoolEntries = spotPoolEntries;
+            this.spotDetectionProb10PctForgery = spotDetectionProb10PctForgery;
             this.notCheckableCount = notCheckableCount;
             this.latestCertificateHash = latestCertificateHash;
             this.latestSequence = latestSequence;
@@ -323,6 +353,149 @@ public final class CertificateVerifier {
         }
 
         return verifyEntriesInternal(bb, h, corrs);
+    }
+
+    /**
+     * Phase 5: Fiat-Shamir-style hash-seeded spot-check audit.
+     * Runs all standard checks, then deterministically samples k checkable skipped slices
+     * seeded from the certificate chain's own SHA-256 head hash and independently rescores
+     * them from raw retained rows. Reports explicit SPOT_AUDITED (probabilistic, never AUDITED)
+     * plus exact hypergeometric detection probability against a 10% forgery rate.
+     */
+    public static VerificationReport verifyStoreSpotCheck(
+            CertificateStore store,
+            Path treesPath,
+            Path onnxPath,
+            Map<Long, RetainedBatchView> retainedBatches,
+            double sampleFraction,
+            int minSamples) throws IOException {
+        long t0 = System.nanoTime();
+        VerificationReport std = verifyStore(store, treesPath, onnxPath, retainedBatches, false);
+        if (std.status != OverallStatus.PASS) {
+            return new VerificationReport(
+                    std.status, "spot", std.chainValid, std.tailAnchorValid, std.modelHashesValid,
+                    std.certificatesChecked, std.entriesChecked, 0, 0, 0.0, std.notCheckableCount,
+                    std.latestCertificateHash, std.latestSequence, System.nanoTime() - t0,
+                    std.failures, std.recoveryNotes, std.perBatch);
+        }
+
+        List<Path> files = store.listCertificateFiles();
+        MessageDigest sha = BinaryCertFormat.newSha256();
+        BinaryCertFormat.HeaderInfo h = new BinaryCertFormat.HeaderInfo();
+        record BatchKey(long batchId, int keyId) {}
+        record EntryRef(long batchId, int keyId, byte[] certData, int offset, byte decision) {}
+        Map<BatchKey, EntryRef> newest = new LinkedHashMap<>();
+
+        for (Path file : files) {
+            byte[] data = Files.readAllBytes(file);
+            if (BinaryCertFormat.parseAndValidate(data, h, sha) != null) {
+                continue;
+            }
+            ByteBuffer bb = ByteBuffer.wrap(data).order(ByteOrder.BIG_ENDIAN);
+            int ep = h.entriesOffset;
+            for (int i = 0; i < h.entryCount; i++) {
+                long bid = bb.getLong(ep);
+                int kid = bb.getInt(ep + 8);
+                byte dec = data[ep + BinaryCertFormat.ENTRY_SIZE - 1];
+                newest.put(new BatchKey(bid, kid), new EntryRef(bid, kid, data, ep, dec));
+                ep += BinaryCertFormat.ENTRY_SIZE;
+            }
+        }
+
+        // Prefer checkable SKIPPED_SAFE_RANGE entries (the primary margin-forgery attack target).
+        List<EntryRef> skippedPool = new ArrayList<>();
+        List<EntryRef> allPool = new ArrayList<>();
+        for (EntryRef ref : newest.values()) {
+            if (!retainedBatches.containsKey(ref.batchId)) continue;
+            allPool.add(ref);
+            if (ref.decision == BinaryCertFormat.DECISION_SKIPPED) {
+                skippedPool.add(ref);
+            }
+        }
+        List<EntryRef> pool = skippedPool.isEmpty() ? allPool : skippedPool;
+        int n = pool.size();
+        if (n == 0) {
+            return new VerificationReport(
+                    OverallStatus.NOT_CHECKABLE, "spot", std.chainValid, std.tailAnchorValid, std.modelHashesValid,
+                    std.certificatesChecked, std.entriesChecked, 0, 0, 0.0, std.notCheckableCount,
+                    std.latestCertificateHash, std.latestSequence, System.nanoTime() - t0,
+                    std.failures, List.of("No retained entries eligible for spot audit"), std.perBatch);
+        }
+
+        double clampedFrac = Math.max(0.0, Math.min(1.0, sampleFraction));
+        int k = Math.min(n, Math.max(Math.max(1, minSamples), (int) Math.ceil(n * clampedFrac)));
+
+        // Deterministic Fiat-Shamir PRNG seeded straight from the SHA-256 chain head hash
+        byte[] headBytes = BinaryCertFormat.fromHex(std.latestCertificateHash);
+        long seed = 0L;
+        for (int i = 0; i < Math.min(8, headBytes.length); i++) {
+            seed = (seed << 8) | (headBytes[i] & 0xFFL);
+        }
+        EntryRef[] arr = pool.toArray(new EntryRef[0]);
+        long state = seed;
+        for (int i = 0; i < k; i++) {
+            state = splitMix64(state);
+            int j = i + (int) Long.remainderUnsigned(state, n - i);
+            EntryRef tmp = arr[i];
+            arr[i] = arr[j];
+            arr[j] = tmp;
+        }
+
+        AuditForest forest = new AuditForest(treesPath);
+        List<String> failures = new ArrayList<>(std.failures);
+        Map<Long, BatchVerificationResult> perBatch = new LinkedHashMap<>(std.perBatch);
+
+        for (int i = 0; i < k; i++) {
+            EntryRef ref = arr[i];
+            RetainedBatchView bv = retainedBatches.get(ref.batchId);
+            int slot = bv.findKeySlot(ref.keyId);
+            if (slot < 0) {
+                failures.add("SPOT_AUDIT_FAIL: batch=" + ref.batchId + " keyId=" + ref.keyId + " ERR_KEY_MISSING_IN_BATCH");
+                continue;
+            }
+            String err = auditEntryBinary(forest, bv, bv.keyRowStart[slot], bv.keyRowCount[slot], ref.certData, ref.offset);
+            if (err != null) {
+                failures.add("SPOT_AUDIT_FAIL: batch=" + ref.batchId + " keyId=" + ref.keyId + " " + err);
+                BatchVerificationResult prev = perBatch.get(ref.batchId);
+                perBatch.put(ref.batchId, new BatchVerificationResult(
+                        ref.batchId, OverallStatus.FAIL,
+                        prev != null ? prev.checkedKeys : 1,
+                        prev != null ? prev.notCheckableKeys : 0,
+                        (prev != null ? prev.failedKeys : 0) + 1,
+                        err));
+            }
+        }
+
+        double detProb = hypergeometricDetectionProb(n, Math.max(1, (int) Math.ceil(n * 0.10)), k);
+        OverallStatus status = failures.isEmpty() ? OverallStatus.SPOT_AUDITED : OverallStatus.FAIL;
+        List<String> notes = new ArrayList<>(std.recoveryNotes);
+        notes.add(String.format(java.util.Locale.ROOT,
+                "Spot-checked %d/%d %s entries (probabilistic; P(catch 10%% forged) = %.1f%%)",
+                k, n, skippedPool.isEmpty() ? "checkable" : "skipped", detProb * 100.0));
+
+        return new VerificationReport(
+                status, "spot", std.chainValid, std.tailAnchorValid, std.modelHashesValid,
+                std.certificatesChecked, std.entriesChecked, k, n, detProb, std.notCheckableCount,
+                std.latestCertificateHash, std.latestSequence, System.nanoTime() - t0,
+                failures, notes, perBatch);
+    }
+
+    private static long splitMix64(long z) {
+        z += 0x9e3779b97f4a7c15L;
+        z = (z ^ (z >>> 30)) * 0xbf58476d1ce4e5b9L;
+        z = (z ^ (z >>> 27)) * 0x94d049bb133111ebL;
+        return z ^ (z >>> 31);
+    }
+
+    /** Exact P(at least 1 forged entry caught) when sampling k of N without replacement with F forged. */
+    private static double hypergeometricDetectionProb(int total, int forged, int samples) {
+        if (forged <= 0 || samples <= 0 || total <= 0) return 0.0;
+        if (samples > total - forged) return 1.0;
+        double miss = 1.0;
+        for (int i = 0; i < samples; i++) {
+            miss *= (double) (total - forged - i) / (double) (total - i);
+        }
+        return 1.0 - miss;
     }
 
     public static VerificationReport verifyStore(

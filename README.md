@@ -75,7 +75,7 @@ mvn -B test
 
 # 5. Build React UI & launch live operations console (Phase 7)
 .\scripts\run_demo.ps1
-# Open http://127.0.0.1:8080
+# Open http://127.0.0.1:8085
 
 # 6. Optional: run two separate OS processes exchanging deltas over TCP sockets
 .\scripts\run_two_nodes.ps1
@@ -161,6 +161,32 @@ Replacing pretty JSON with the compact, versioned canonical binary format (`cert
 | `SAFE_RANGE` (certs ON) | `578.97 ms` | **`87.42 ms`** (min `76.68` / max `98.19`) | **`1.83×` faster than `FULL_REPLAY`** (`+6.53 ms` overhead) |
 | Standard verify (`PASS`) | `163.11 ms` warm | **`6.18 ms`** | **`25.9×` faster than `FULL_REPLAY`** |
 | Audit verify (`AUDITED`) | `435.73 ms` warm | **`182.38 ms`** | **`1.14×` slower than `FULL_REPLAY`** (rescores raw rows twice: old `(m, Z)` + new scores) |
+
+## Extension Phases (Multi-Level Selective Repair)
+
+Six extensions were added on top of the original prototype (keeping `SAFE_RANGE` and `SBRC-v1` backwards-compatible):
+
+1. **Directional Safe-Range Margins (`DIRECTIONAL_SAFE_RANGE`):** Tracks separate left (`mLeft`) and right (`mRight`) split margins over signed `[zMin, zSignedMax]` in `BatchScorer.scoreRowDirectional` / `SafeRangeTest.evaluateDirectional`.
+2. **Margin-Bucketed Sub-Slices (`BUCKETED_SAFE_RANGE`):** Partitions each `(batch, key)` slice into 4 logarithmic margin buckets (`MarginBucketIndex`) with independent anchors so one borderline event does not invalidate safe rows.
+3. **Flag-Invariant Partial Tree Rescoring (`FLAG_INVARIANT_PARTIAL`):** Precomputes static per-tree `[minPossibleDepth, maxPossibleDepth]` bounds in `IsolationForestModel` and rescores only suspect trees (`FlagInvariantTreeState`), stopping early once anomaly flags are guaranteed unchanged.
+4. **Interval-Bounded Compensated Baseline (`CompensatedBaseline`):** Shifted Neumaier sums with monotonic magnitude error accumulators (`absSum`, `absSq`), directed rounding (`nextDown` / `nextUp`), 4-corner interval safe-range checks, and `needsRebuild()` for catastrophic cancellation detection.
+5. **Hash-Seeded Spot-Check Audit (`SPOT_AUDITED`):** Fiat-Shamir-style sampling seeded by the certificate head SHA-256 hash (`CertificateVerifier.verifyStoreSpotCheck`, `POST /api/verify?mode=spot&rate=0.05`) reporting exact hypergeometric catch odds.
+6. **Zero-Gather CSR Broadcast SIMD Join (`OffHeapBroadcastSimdJoin`):** Broadcasts `(mean, invStd)` once per contiguous key run via `DoubleVector.broadcast()`, eliminating random off-heap lane gathers.
+
+### Extension Verification Results (`python/verify_novel_phases.py`)
+Heavy stress test (`40` dense keys, `8,192` retained events, `2%` upward spike removal — `0` mismatches across all configs):
+
+| Batch | Trees | Original `SAFE_RANGE` row skip | P1 Directional row skip | P2 Bucketed row skip | P3 Flag pair skip | P3 Tree work skipped | Mismatches |
+|---:|---:|---:|---:|---:|---:|---:|---:|
+| 256 | 25 | 0.03% | 0.30% | 9.00% | 33.87% | **74.79%** | 0 |
+| 256 | 100 | 0.00% | 0.02% | 0.63% | 32.87% | **77.93%** | 0 |
+| 256 | 200 | 0.00% | 0.02% | 0.22% | 30.93% | **76.85%** | 0 |
+| 1024 | 100 | 0.00% | 0.00% | 0.22% | 0.00% | **24.45%** | 0 |
+| 4096 | 100 | 0.00% | 0.00% | 0.13% | 0.00% | **4.17%** | 0 |
+
+- **Phase 4 cancellation test (`±1e9` spike):** true `std = 1.759` → certified interval `[0.0, 60.52]` → `needs_rebuild = True`.
+- **Phase 5 spot-check odds (`1,909` skipped entries, `10%` forged):** `1%` sample → `87.99%` catch probability; `5%` sample → `100.0%`.
+- **Java test suite (`NovelPhasesTest.java`):** ready to run on JDK 25 via `mvn -B test`.
 
 ## Explicit Limitations
 

@@ -109,6 +109,69 @@ export function AboutView() {
 
       <section className="surface-card">
         <div className="table-header-bar">
+          <h2 className="table-header-title">How it works (plain English)</h2>
+          <span className="table-header-sub">Start from zero</span>
+        </div>
+        <div style={{ padding: '22px 28px', display: 'grid', gap: 10, fontSize: 15, color: 'var(--text)' }}>
+          <div><strong>1. Input:</strong> Live server readings (<code>node_id</code>, <code>service_id</code>, CPU, memory, latency, HTTP status code) plus delayed confirmations saying an earlier row was actually bad.</div>
+          <div><strong>2. Normal mood (Baseline):</strong> For each service, we track its usual average and spread — without retraining the frozen Isolation Forest model.</div>
+          <div><strong>3. Trays (Micro-batches):</strong> Events are grouped into 256-row trays and scored together. Alarm rows (<code>score &lt; 0</code>) are kept out; normal-looking rows update the baseline.</div>
+          <div><strong>4. Late fix (Selective repair):</strong> When a sneaky anomaly is confirmed later, we subtract it back out and use the Safe-Range Test to skip every tray whose answer cannot possibly change.</div>
+        </div>
+      </section>
+
+      <section className="surface-card">
+        <div className="table-header-bar">
+          <h2 className="table-header-title">Six extension phases</h2>
+          <span className="table-header-sub">Before -&gt; After upgrades</span>
+        </div>
+        <div className="table-wrap">
+          <table className="clean-table">
+            <thead>
+              <tr>
+                <th>Phase</th>
+                <th>Before (original)</th>
+                <th>After (new upgrade)</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr>
+                <td><strong>1. Directional margins</strong></td>
+                <td>Single unsigned distance <code>m</code> forgot which side of a split was close</td>
+                <td>Separate <code>mLeft</code> / <code>mRight</code> over signed <code>[zMin, zSignedMax]</code></td>
+              </tr>
+              <tr>
+                <td><strong>2. Margin buckets</strong></td>
+                <td>One borderline row forced rescoring all rows for that key</td>
+                <td>4 log-spaced margin buckets with independent anchors</td>
+              </tr>
+              <tr>
+                <td><strong>3. Partial trees</strong></td>
+                <td>One suspect split rescored all 100–200 trees</td>
+                <td>Per-tree min/max depth bounds; rescores only suspect trees (77.9% skipped)</td>
+              </tr>
+              <tr>
+                <td><strong>4. Interval reverse Chan</strong></td>
+                <td>Negative/drifted <code>M2R</code> silently clamped to <code>0</code></td>
+                <td>Neumaier shifted sums + monotonic error intervals + <code>needsRebuild()</code></td>
+              </tr>
+              <tr>
+                <td><strong>5. Spot-check audit</strong></td>
+                <td>Standard verify (blind to forged margins) vs full audit (182 ms)</td>
+                <td>Hash-seeded Fiat-Shamir <code>SPOT_AUDITED</code> with exact catch probability</td>
+              </tr>
+              <tr>
+                <td><strong>6. Broadcast SIMD join</strong></td>
+                <td>Per-row scalar gathers from off-heap memory</td>
+                <td>Loads <code>(mean, invStd)</code> once per contiguous key run via <code>DoubleVector.broadcast()</code></td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+      </section>
+
+      <section className="surface-card">
+        <div className="table-header-bar">
           <h2 className="table-header-title">Honest limitations</h2>
         </div>
         <div style={{ padding: '22px 28px', display: 'grid', gap: 10, fontSize: 15, color: 'var(--text-muted)' }}>

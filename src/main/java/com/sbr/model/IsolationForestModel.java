@@ -17,6 +17,10 @@ public final class IsolationForestModel {
         public final int[] feature;
         public final double[] threshold;
         public final int[] nNodeSamples;
+        // Phase 3: static worst-case adjusted path length bounds for this tree (over all leaves)
+        public double minPossibleDepth;
+        public double maxPossibleDepth;
+        public double maxDepthSwing;
 
         Tree(int nodeCount,
              int[] childrenLeft,
@@ -60,6 +64,48 @@ public final class IsolationForestModel {
         for (int n = 0; n <= maxSamples; n++) {
             this.avgPathLengthTable[n] = averagePathLength(n);
         }
+        // Precompute exact per-tree [minPossibleDepth, maxPossibleDepth] for flag-invariant partial rescoring
+        for (Tree tree : trees) {
+            double[] bounds = computeTreeDepthBounds(tree, avgPathLengthTable);
+            tree.minPossibleDepth = bounds[0];
+            tree.maxPossibleDepth = bounds[1];
+            tree.maxDepthSwing = bounds[1] - bounds[0];
+        }
+    }
+
+    private static double[] computeTreeDepthBounds(Tree tree, double[] cTable) {
+        double minD = Double.POSITIVE_INFINITY;
+        double maxD = Double.NEGATIVE_INFINITY;
+        int[] stackNode = new int[tree.nodeCount];
+        int[] stackDepth = new int[tree.nodeCount];
+        int top = 0;
+        stackNode[top] = 0;
+        stackDepth[top] = 0;
+        top++;
+        while (top > 0) {
+            top--;
+            int node = stackNode[top];
+            int depth = stackDepth[top];
+            int left = tree.childrenLeft[node];
+            if (left == -1) {
+                int ns = tree.nNodeSamples[node];
+                double adj = ns < cTable.length ? cTable[ns] : averagePathLength(ns);
+                double total = depth + adj;
+                if (total < minD) minD = total;
+                if (total > maxD) maxD = total;
+            } else {
+                stackNode[top] = left;
+                stackDepth[top] = depth + 1;
+                top++;
+                stackNode[top] = tree.childrenRight[node];
+                stackDepth[top] = depth + 1;
+                top++;
+            }
+        }
+        if (minD > maxD) {
+            return new double[]{0.0, 0.0};
+        }
+        return new double[]{minD, maxD};
     }
 
     public static IsolationForestModel load(Path path) throws IOException {
